@@ -336,3 +336,16 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contributor guide.
 ## License
 
 [MIT](LICENSE.md)
+
+### Media options in this fork
+
+Use `bsky post --image picture.png` or `bsky post --video clip.mp4` without a caption.
+Image posts include display dimensions. Omitted alt text defaults to an empty string
+to avoid publishing local filenames. Provide descriptions with `--image-alt` or `--video-alt`.
+
+Set `BSKY_LANG=en` to tag posts with English, or use another BCP 47 language tag.
+Set `BSKY_WEB_IMAGES=1` for web-style JPEG uploads. Pass the original file.
+This mode applies orientation, flattens transparency onto white, fits within 2000 by 2000,
+strips embedded metadata and starts at quality 100 with 4:4:4 chroma.
+Quality decreases if needed to fit the 2 MB limit. Browser encoders may vary.
+Leave the setting off to upload the original bytes.

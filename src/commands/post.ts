@@ -1,5 +1,6 @@
+import { prepareImage } from "@/lib/post-image";
 import { readFile } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
 import { stdin, stderr } from "node:process";
 import { createInterface } from "node:readline/promises";
 import type { Command } from "commander";
@@ -158,6 +159,7 @@ export async function createPost(
     $type: "app.bsky.feed.post",
     text,
     createdAt: new Date().toISOString(),
+    ...(process.env.BSKY_LANG ? { langs: Intl.getCanonicalLocales(process.env.BSKY_LANG) } : {}),
     facets: facets.length > 0 ? facets : undefined,
   };
 
@@ -173,12 +175,13 @@ export async function createPost(
   if (opts.images && opts.images.length > 0) {
     const images: AppBskyEmbedImages.Image[] = [];
     for (let i = 0; i < opts.images.length; i++) {
-      const data = await readFile(opts.images[i]);
+      const { data, aspectRatio } = await prepareImage(await readFile(opts.images[i]), process.env.BSKY_WEB_IMAGES === "1");
       const uploadResp = await agent.uploadBlob(data, {
         encoding: detectMimeType(data),
       });
       images.push({
-        alt: opts.imageAlts?.[i] ?? basename(opts.images[i]),
+        aspectRatio,
+        alt: opts.imageAlts?.[i] ?? "",
         image: uploadResp.data.blob,
       });
     }
@@ -194,7 +197,7 @@ export async function createPost(
     (post as Record<string, unknown>).embed = {
       $type: "app.bsky.embed.video",
       video: uploadResp.data.blob,
-      alt: opts.videoAlt ?? basename(opts.video),
+      alt: opts.videoAlt ?? "",
     };
   }
 
@@ -335,7 +338,7 @@ export function registerPost(program: Command): void {
         if (opts.stdin) {
           text = await readStdin();
         }
-        if (!text.trim()) {
+        if (!text.trim() && !opts.image?.length && !opts.video) {
           console.error("Error: post text is required");
           process.exit(1);
         }

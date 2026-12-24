@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Command } from "commander";
 import { createMockAgent } from "@/test-utils";
@@ -76,7 +77,7 @@ describe("post command", () => {
     const mockReadFile = vi.mocked(readFile);
 
     // JPEG magic bytes: 0xFF 0xD8
-    const jpegBuffer = Buffer.from([0xff, 0xd8, 0x00, 0x00, 0x00]);
+    const jpegBuffer = await sharp({ create: { width: 50, height: 40, channels: 3, background: "black" } }).jpeg().toBuffer();
     mockReadFile.mockResolvedValue(jpegBuffer);
 
     mockAgent.uploadBlob.mockResolvedValue({
@@ -108,6 +109,7 @@ describe("post command", () => {
     expect(record.embed).toBeDefined();
     expect(record.embed.$type).toBe("app.bsky.embed.images");
     expect(record.embed.images).toHaveLength(1);
+    expect(record.embed.images[0].aspectRatio).toEqual({ width: 50, height: 40 });
     expect(record.embed.images[0].image).toBe("blob-ref-jpeg");
 
     consoleSpy.mockRestore();
@@ -118,7 +120,7 @@ describe("post command", () => {
     const mockReadFile = vi.mocked(readFile);
 
     // PNG magic bytes: 0x89 0x50 0x4E 0x47
-    const pngBuffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]);
+    const pngBuffer = await sharp({ create: { width: 20, height: 25, channels: 3, background: "red" } }).png().toBuffer();
     mockReadFile.mockResolvedValue(pngBuffer);
 
     mockAgent.uploadBlob.mockResolvedValue({
@@ -135,7 +137,6 @@ describe("post command", () => {
       "node",
       "test",
       "post",
-      "PNG image",
       "--image",
       "/tmp/test.png",
     ]);
@@ -145,6 +146,36 @@ describe("post command", () => {
     });
 
     consoleSpy.mockRestore();
+  });
+
+  it("prepares captionless web JPEGs with language and oriented dimensions", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const input = await sharp({
+      create: { width: 50, height: 40, channels: 3, background: "blue" },
+    }).withMetadata({ orientation: 6 }).png().toBuffer();
+    vi.mocked(readFile).mockResolvedValue(input);
+    mockAgent.uploadBlob.mockResolvedValue({ data: { blob: "uploaded" } });
+    const program = new Command();
+    registerPost(program);
+    vi.stubEnv("BSKY_LANG", "en");
+    vi.stubEnv("BSKY_WEB_IMAGES", "1");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await program.parseAsync(["node", "test", "post", "--image", "/tmp/example.png"]);
+      const [bytes, options] = mockAgent.uploadBlob.mock.calls[0];
+      expect(options.encoding).toBe("image/jpeg");
+      expect(bytes.subarray(6, 10).toString()).toBe("JFIF");
+      expect(await sharp(bytes).metadata()).toMatchObject({
+        width: 40, height: 50, chromaSubsampling: "4:4:4",
+      });
+      expect(mockAgent.post.mock.calls[0][0]).toMatchObject({
+        text: "", langs: ["en"],
+        embed: { images: [{ alt: "", aspectRatio: { width: 40, height: 50 } }] },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      log.mockRestore();
+    }
   });
 
   it("errors when no text is provided", async () => {
