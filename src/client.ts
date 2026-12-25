@@ -14,51 +14,40 @@ export async function createClient(
   session: SessionConfig,
   profile?: string,
 ): Promise<AtpAgent> {
-  const agent = new AtpAgent({ service: session.host });
+  // Refresh tokens are single-use: always persist the newest one, including
+  // any the agent rotates mid-run. Saving an already-used token works only
+  // until the server's reuse grace period ends, then the login is dead.
+  let saved: Promise<void> | undefined;
+  const agent = new AtpAgent({
+    service: session.host,
+    persistSession: (event, data) => {
+      if (event !== "update" || !data) return;
+      const { did, handle, accessJwt, refreshJwt } = data;
+      saved = saveSessionConfig(
+        { ...session, did, handle, accessJwt, refreshJwt },
+        profile,
+      );
+    },
+  });
 
   try {
-    // Resume session using saved tokens
+    // resumeSession() performs the refresh itself; don't refresh again here.
     await agent.resumeSession({
       did: session.did,
       handle: session.handle,
-      accessJwt: session.refreshJwt,
+      accessJwt: session.accessJwt,
       refreshJwt: session.refreshJwt,
       active: true,
     });
-
-    // Refresh to get fresh access token
-    const refreshed = await agent.com.atproto.server.refreshSession(
-      undefined,
-      {
-        headers: {
-          authorization: `Bearer ${session.refreshJwt}`,
-        },
-      },
-    );
-
-    // Resume with refreshed tokens
-    await agent.resumeSession({
-      did: refreshed.data.did,
-      handle: refreshed.data.handle,
-      accessJwt: refreshed.data.accessJwt,
-      refreshJwt: refreshed.data.refreshJwt,
-      active: true,
-    });
-
-    // Persist refreshed tokens
-    const updated: SessionConfig = {
-      ...session,
-      did: refreshed.data.did,
-      handle: refreshed.data.handle,
-      accessJwt: refreshed.data.accessJwt,
-      refreshJwt: refreshed.data.refreshJwt,
-    };
-    await saveSessionConfig(updated, profile);
-
-    return agent;
-  } catch {
-    throw new Error(
-      "Session expired. Run 'bsky login' to re-authenticate.",
-    );
+  } catch (err: unknown) {
+    // The agent keeps its session when the failure was only transient
+    if (agent.session) {
+      throw new Error(
+        `Could not refresh session: ${err instanceof Error ? err.message : err}`,
+      );
+    }
+    throw new Error("Session expired. Run 'bsky login' to re-authenticate.");
   }
+  await saved;
+  return agent;
 }

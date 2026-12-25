@@ -1,21 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-
-const mockAgent = {
-  resumeSession: vi.fn(),
-  com: {
-    atproto: {
-      server: {
-        refreshSession: vi.fn(),
-      },
-    },
-  },
-};
-
-vi.mock("@atproto/api", () => ({
-  AtpAgent: vi.fn(function () {
-    return mockAgent;
-  }),
-}));
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("@/config", () => ({
   saveSessionConfig: vi.fn(),
@@ -29,74 +12,76 @@ const session = {
   bgs: "https://bsky.network",
   handle: "alice.bsky.social",
   did: "did:plc:test",
-  accessJwt: "old-access",
-  refreshJwt: "old-refresh",
+  accessJwt: "access-0",
+  refreshJwt: "refresh-0",
 };
 
+// Uses the real AtpAgent against a fake server that rotates single-use tokens.
 describe("createClient", () => {
+  let current: number;
+  const fetchMock = vi.fn();
+
   beforeEach(() => {
-    // mockReset clears history AND implementations (mockRejectedValue, etc.)
-    mockAgent.resumeSession.mockReset();
-    mockAgent.com.atproto.server.refreshSession.mockReset();
+    current = 0;
     vi.mocked(saveSessionConfig).mockReset();
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async (input, init) => {
+      const req = new Request(input, init);
+      expect(req.url).toContain("com.atproto.server.refreshSession");
+      if (req.headers.get("authorization") !== `Bearer refresh-${current}`)
+        return Response.json(
+          { error: "ExpiredToken", message: "Token has been revoked" },
+          { status: 400 },
+        );
+      current++;
+      return Response.json({
+        did: session.did,
+        handle: session.handle,
+        accessJwt: `access-${current}`,
+        refreshJwt: `refresh-${current}`,
+        emailConfirmed: true,
+        didDoc: {},
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
   });
 
-  it("resumes session and refreshes tokens", async () => {
-    mockAgent.com.atproto.server.refreshSession.mockResolvedValue({
-      data: {
-        did: "did:plc:test",
-        handle: "alice.bsky.social",
-        accessJwt: "new-access",
-        refreshJwt: "new-refresh",
-      },
-    });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
 
+  it("refreshes once and saves the newest tokens", async () => {
     const agent = await createClient(session);
-    expect(agent).toBe(mockAgent);
-    expect(mockAgent.resumeSession).toHaveBeenCalled();
-    expect(saveSessionConfig).toHaveBeenCalledWith(
-      expect.objectContaining({ accessJwt: "new-access" }),
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(agent.session?.refreshJwt).toBe("refresh-1");
+    expect(saveSessionConfig).toHaveBeenCalledExactlyOnceWith(
+      { ...session, accessJwt: "access-1", refreshJwt: "refresh-1" },
       undefined,
     );
   });
 
-  it("saves refreshed tokens with profile", async () => {
-    mockAgent.com.atproto.server.refreshSession.mockResolvedValue({
-      data: {
-        did: "did:plc:test",
-        handle: "alice.bsky.social",
-        accessJwt: "new-access",
-        refreshJwt: "new-refresh",
-      },
+  it("stays logged in across repeated runs", async () => {
+    let stored = session;
+    vi.mocked(saveSessionConfig).mockImplementation(async (s) => {
+      stored = s as typeof session;
     });
-
-    await createClient(session, "work");
-    expect(saveSessionConfig).toHaveBeenCalledWith(
-      expect.objectContaining({ accessJwt: "new-access" }),
-      "work",
-    );
+    for (let run = 0; run < 3; run++) await createClient(stored, "work");
+    expect(stored.refreshJwt).toBe("refresh-3");
+    expect(saveSessionConfig).toHaveBeenLastCalledWith(stored, "work");
   });
 
-  it("throws session expired when refresh fails", async () => {
-    mockAgent.resumeSession.mockRejectedValue(new Error("expired"));
+  it("reports an expired session when the token is rejected", async () => {
+    await expect(
+      createClient({ ...session, refreshJwt: "used" }),
+    ).rejects.toThrow("Session expired");
+    expect(saveSessionConfig).not.toHaveBeenCalled();
+  });
 
+  it("does not call a network failure an expired session", async () => {
+    fetchMock.mockRejectedValue(new Error("offline"));
     await expect(createClient(session)).rejects.toThrow(
-      "Session expired",
+      "Could not refresh session",
     );
-  });
-
-  it("does not call login — no password available", async () => {
-    mockAgent.com.atproto.server.refreshSession.mockResolvedValue({
-      data: {
-        did: "did:plc:test",
-        handle: "alice.bsky.social",
-        accessJwt: "new-access",
-        refreshJwt: "new-refresh",
-      },
-    });
-
-    await createClient(session);
-    // Verify login is not a property — client no longer does password-based auth
-    expect((mockAgent as any).login).toBeUndefined();
+    expect(saveSessionConfig).not.toHaveBeenCalled();
   });
 });
