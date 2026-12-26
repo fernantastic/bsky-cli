@@ -1,4 +1,5 @@
 import { prepareImage } from "@/lib/post-image";
+import { videoAspectRatio } from "@/lib/video-size";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { stdin, stderr } from "node:process";
@@ -198,6 +199,7 @@ export async function createPost(
       $type: "app.bsky.embed.video",
       video: uploadResp.data.blob,
       alt: opts.videoAlt ?? "",
+      aspectRatio: videoAspectRatio(data),
     };
   }
 
